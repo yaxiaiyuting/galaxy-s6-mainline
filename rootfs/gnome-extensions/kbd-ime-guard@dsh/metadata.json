@@ -1,0 +1,7 @@
+{
+  "uuid": "kbd-ime-guard@dsh",
+  "name": "G9209 IME Guard",
+  "description": "修 GNOME Shell 43 崩溃：OSK 打开时点托盘输入法切换会导致 gnome-shell 退出。根因 keyboard.js:1283 的 maybeHandleEvent 里 global.stage.get_event_actor(event) 返回 null，随后 Main.layoutManager.keyboardBox.contains(null) 抛 'Argument descendant may not be null'，异常从 GObject vfunc 逃出杀死 shell。本扩展到 maybeHandleEvent 包一层 null 守卫。",
+  "shell-version": ["43"],
+  "version": 1
+}
