@@ -1,0 +1,141 @@
+--- a/drivers/pci/controller/dwc/pci-exynos7420.c
++++ b/drivers/pci/controller/dwc/pci-exynos7420.c
+@@ -22,8 +22,9 @@
+  * 3.10 BSP (drivers/pci/host/pci-exynos.c, pci-exynos7420.c,
+  * pci-exynos7420_cal.c) and from the zenlte mainline 6.6 port.
+  */
+ 
++#include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/interrupt.h>
+ #include <linux/irqreturn.h>
+@@ -111,8 +112,14 @@
+ 
+ #define EXYNOS7420_PCIE_LINKUP_TIMEOUT_US	100000
+ #define EXYNOS7420_PCIE_PERST_DELAY_US		20000
+ #define EXYNOS7420_PCIE_PWR_ON_DELAY_MS		100
++
++static const struct clk_bulk_data exynos7420_pcie_clk_list[] = {
++	{ .id = "aclk" },
++	{ .id = "sclk_phy" },
++	{ .id = "sclk_phy_26m" },
++};
+ 
+ /**
+  * struct exynos7420_pcie - Exynos7420 PCIe RC private data
+  * @pci: DesignWare PCIe core
+@@ -139,8 +146,16 @@
+ 	void __iomem *phy_pcs_base;
+ 	void __iomem *gates_base;
+ 	struct gpio_desc *perst_gpio;
+ 	struct gpio_desc *wl_en_gpio;
++	/*
++	 * 这些时钟必须由驱动正式持有（clk_prepare_enable），不能只靠
++	 * 直接写 CMU_FSYS1 门寄存器。否则 CCF 账本上 enable_count 为 0，
++	 * 任何一次 clk_disable_unused() 或兄弟时钟操作都会让 PHY 参考时钟
++	 * 消失，BCM4358 随即报 "No clock" 并让 PCIe 端点死亡。
++	 */
++	struct clk_bulk_data *clks;
++	int num_clks;
+ 	raw_spinlock_t dbi_lock;
+ 	bool skip_phy_sysreg;
+ 	bool skip_phy_pcs;
+ };
+@@ -439,10 +454,35 @@
+ 		dev_info_ratelimited(ep->pci.dev, "PCIe link down event\n");
+ 	writel(val, ep->elbi_base + EXYNOS7420_PCIE_IRQ_SPECIAL);
+ 
+ #ifdef CONFIG_PCI_MSI
+-	if (pp->has_msi_ctrl && pp->irq_domain)
+-		dw_handle_msi_irq(pp);
++	if (pp->has_msi_ctrl && pp->irq_domain) {
++		/*
++		 * MSI 在这颗控制器上是 **脉冲（edge）** 中断源
++		 * （EXYNOS7420_PCIE_IRQ_PULSE，使能位 IRQ_MSI_ENABLE=BIT(1)）。
++		 *
++		 * 上面已经把 PULSE 快照写回（W1C）。如果在"清 PULSE"和
++		 * "分发 MSI"之间又来一个 MSI，硬件会置位但**不会再产生中断**
++		 * —— 那一位的 status 会一直挂着，直到下一个不相关的 MSI
++		 * 才被顺带处理。
++		 *
++		 * 对 brcmfmac 这种"每条命令靠 MSI 通知完成"的固件，
++		 * 丢一次 MSI 就等于 MSGBUF 请求/完成环失步：之后所有
++		 * brcmf_msgbuf_query_dcmd 全部超时，永不恢复
++		 * （实测 21.5h / 72h 这类不定时刻发生，芯片最终进 D3cold）。
++		 *
++		 * 因此这里必须循环：分发一轮后重新读 PULSE，还有新的就继续，
++		 * 直到没有待处理 MSI 为止。
++		 */
++		int iter = 0;
++		u32 pending;
++
++		do {
++			dw_handle_msi_irq(pp);
++			pending = readl(ep->elbi_base + EXYNOS7420_PCIE_IRQ_PULSE);
++			writel(pending, ep->elbi_base + EXYNOS7420_PCIE_IRQ_PULSE);
++		} while ((pending & EXYNOS7420_PCIE_IRQ_MSI_ENABLE) && ++iter < 64);
++	}
+ #endif
+ 
+ 	return IRQ_HANDLED;
+ }
+@@ -595,8 +635,23 @@
+ 
+ 	ret = exynos7420_pcie_get_resources(ep, pdev);
+ 	if (ret)
+ 		return ret;
++
++	/* 先正式持有 PCIe/PHY 参考时钟，再动任何寄存器 */
++	ep->num_clks = ARRAY_SIZE(exynos7420_pcie_clk_list);
++	ep->clks = devm_kmemdup(dev, exynos7420_pcie_clk_list,
++				sizeof(exynos7420_pcie_clk_list), GFP_KERNEL);
++	if (!ep->clks)
++		return -ENOMEM;
++	ret = devm_clk_bulk_get_optional(dev, ep->num_clks, ep->clks);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get PCIe clocks\n");
++	ret = clk_bulk_prepare_enable(ep->num_clks, ep->clks);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to enable PCIe clocks\n");
++	dev_info(dev, "held %d PCIe clocks (PHY refclk must never be gated)\n",
++		 ep->num_clks);
+ 
+ 	ep->perst_gpio = devm_gpiod_get_optional(dev, "perst", GPIOD_OUT_HIGH);
+ 	if (IS_ERR(ep->perst_gpio))
+ 		return dev_err_probe(dev, PTR_ERR(ep->perst_gpio),
+--- a/arch/arm64/boot/dts/exynos/exynos7420-zeroflte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos7420-zeroflte.dts
+@@ -10,8 +10,9 @@
+  * 第一版（milestone 1）只做：内存 + 显示 + 控制台，外设随后加。
+  */
+ 
+ /dts-v1/;
++#include <dt-bindings/clock/exynos7-clk.h>
+ #include <dt-bindings/pinctrl/samsung.h>
+ #include <dt-bindings/interrupt-controller/irq.h>
+ #include <dt-bindings/gpio/gpio.h>
+ #include <dt-bindings/input/linux-event-codes.h>
+@@ -1556,8 +1557,22 @@
+ 		wl-en-gpios = <&gpf4 6 GPIO_ACTIVE_HIGH>;
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&pcie1_clkreq &pcie1_perst &cfg_wlanen
+ 			     &wlan_host_wake>;
++		/*
++		 * 必须由驱动正式持有这些时钟。
++		 *
++		 * 否则 CCF 账本上 sclk_phy_fsys1 的 enable_count 是 0
++		 * （实测确认），只要有任何一次 clk_disable_unused() 或
++		 * 兄弟设备操作碰到 CMU_FSYS1/TOP1，PHY 参考时钟就会消失，
++		 * BCM4358 固件随即报 "wlc_stf_txcore_shmem_write: No clock"，
++		 * PCIe 端点死亡（LTSSM 训练失败，D3cold），只有断电重启能恢复。
++		 * 实测故障发生在开机 21.5h / 72h 这类不定时刻。
++		 */
++		clocks = <&clock_fsys1 CLK_ACLK_FSYS1_200>,
++			 <&clock_fsys1 CLK_SCLK_PHY_FSYS1>,
++			 <&clock_fsys1 CLK_SCLK_PHY_FSYS1_26M>;
++		clock-names = "aclk", "sclk_phy", "sclk_phy_26m";
+ 		status = "okay";
+ 	};
+ };
+ #endif /* DSH_ENABLE_PCIE_WIFI */
