@@ -1,0 +1,46 @@
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/core.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/core.c
+@@ -541,18 +541,35 @@
+ 	u16 type;
+ 
+ 	eh = (struct ethhdr *)(txp->data);
+ 	type = ntohs(eh->h_proto);
+ 
+-	if (type == ETH_P_PAE) {
+-		atomic_dec(&ifp->pend_8021x_cnt);
+-		if (waitqueue_active(&ifp->pend_8021x_wait))
+-			wake_up(&ifp->pend_8021x_wait);
+-	}
+-
+-	if (!success)
+-		ifp->ndev->stats.tx_errors++;
++	/*
++	 * ifp 可能为 NULL：brcmf_get_ifp() 在 ifidx 越界、或接口已被移除
++	 * （brcm_detach 路径）时返回 NULL，而 6 个调用点都直接把返回值传进来，
++	 * 其中 brcmf_flowring_delete() 和 msgbuf/fwsignal 的完成路径传的
++	 * success=false —— 会在 ifp->ndev->stats.tx_errors++ 处读 NULL+0x10，
++	 * 触发 "level 1 translation fault @ 0x10, pgd=0" 的 Oops。
++	 *
++	 * 实测触发场景：BCM4358 固件 MSGBUF 环失步（所有命令超时）后，
++	 * 用户 unbind PCI 设备想重新下载固件 → brcmf_pcie_remove →
++	 * brcmf_detach → brcmf_flowring_delete → 这里 Oops，
++	 * 设备停在 remove 一半的状态（driver 已解绑、接口消失），
++	 * 反而比不 unbind 更糟。
++	 *
++	 * 所以这里必须容忍 ifp == NULL：只释放 skb，不碰统计。
++	 */
++	if (ifp) {
++		if (type == ETH_P_PAE) {
++			atomic_dec(&ifp->pend_8021x_cnt);
++			if (waitqueue_active(&ifp->pend_8021x_wait))
++				wake_up(&ifp->pend_8021x_wait);
++		}
++
++		if (!success)
++			ifp->ndev->stats.tx_errors++;
++	}
+ 
+ 	brcmu_pkt_buf_free_skb(txp);
+ }
+ 
+ static void brcmf_ethtool_get_drvinfo(struct net_device *ndev,
