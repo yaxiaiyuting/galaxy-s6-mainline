@@ -520,3 +520,158 @@ dmesg | grep -c 'set affinity failed'                           # >0 =C型
 ```
 
 **⇒ 这就是 7.4 迁移成功后的对照基准。任何指标明显变差都说明移植有问题。**
+
+---
+---
+
+# 附录 A：7.4-rc5 源码已就位 + 实测兼容性报告
+
+**（2026-12-04 补充。以下全部是对着真实 7.4-rc5 源码核查的结果，不是推测。）**
+
+## A.1 源码位置
+
+```
+/home/duanjb666/g9209-mainline-port/src/linux-7.4-rc5/
+  VERSION=7 PATCHLEVEL=4 SUBLEVEL=0 EXTRAVERSION=-rc5
+  NAME = "Baby Opossum Posse"
+  1.8 GB，103,725 个文件
+  压缩包: src/linux-7.4-rc5.tar.gz (263 MB)
+```
+
+**获取方式（重要：kernel.org 的 cdn 上没有 7.4-rc5 的 tar 包）：**
+```bash
+# ❌ 这些都不行（7.4 还在 RC，cdn 只打正式版）
+#   https://cdn.kernel.org/pub/linux/kernel/v7.x/testing/linux-7.4-rc5.tar.xz   → 404
+#   https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.4-rc5.tar.xz            → 404
+
+# ✅ 用 git tag（7.4-rc5 只以 tag 形式存在）
+git clone --depth 1 --branch v7.4-rc5 https://github.com/torvalds/linux.git linux-7.4-rc5
+
+# ✅ 或 snapshot 打包（更快，无 git 历史；但服务器不支持断点续传，断了要重下）
+curl -L -o linux-7.4-rc5.tar.gz \
+  https://codeload.github.com/torvalds/linux/tar.gz/refs/tags/v7.4-rc5
+#   备选: https://git.kernel.org/torvalds/t/linux-7.4-rc5.tar.gz
+#   263 MB，实测约 3.5 MB/s
+
+# 校验
+gzip -t linux-7.4-rc5.tar.gz && tar tzf linux-7.4-rc5.tar.gz | head -1
+# → linux-7.4-rc5/
+```
+
+`src/` 已加入 `.gitignore`，源码树不进 git。
+
+---
+
+## A.2 兼容性实测：**关键 API 全部没变**（好消息）
+
+| 我们依赖的 API | 7.4-rc5 状态 |
+|---|---|
+| `dw_handle_msi_irq(struct dw_pcie_rp *pp)` | ✅ **签名完全一致**（`pcie-designware.h:866`） |
+| `struct dw_pcie_rp::msi_irq[MAX_MSI_CTRLS]` | ✅ 还在（`pcie-designware.h:454`） |
+| `struct dw_pcie_rp::msi_irq_domain` | ✅ 还在（:455） |
+| `struct dw_pcie_rp::msi_irq_chip` / `msi_irq_in_use` | ✅ 还在（:457/:462） |
+| `devm_clk_bulk_get_optional()` | ✅ 在 |
+| `clk_bulk_prepare_enable()` / `struct clk_bulk_data` | ✅ 在 |
+| `struct exynos_drm_crtc_ops` 成员 | ✅ 完整（atomic_enable/disable、enable_vblank、mode_valid、mode_fixup、atomic_check、atomic_begin、update_plane、disable_plane） |
+| **`te_handler` 回调 + `exynos_drm_crtc_te_handler()`** | ✅ **都在**（`exynos_drm_drv.h:152`、`exynos_drm_crtc.c:234`） |
+| `drivers/ufs/host/ufshcd-pltfrm.c` | ✅ 还在（6.9 那次拆分没有影响文件名） |
+| `drivers/ufs/host/ufs-exynos.c` | ✅ 在（69,499 字节） |
+| `arch/arm64/boot/dts/exynos/exynos7.dtsi` | ✅ 在（20,891 字节） |
+| `include/dt-bindings/clock/exynos7-clk.h` | ✅ 在 |
+| `drivers/clk/samsung/clk-exynos7.c` | ✅ 在（48,467 字节） |
+
+**⇒ 我们最大的两个风险点（自写 701 行 `pci-exynos7420.c`、TE 同步）几乎不用改。**
+**⇒ 第 4.6 节那两个 WiFi 补丁理论上可以直接套用。**
+
+---
+
+## A.3 我们改过的 59 个文件：43 个原位存在，16 个缺失
+
+### 缺失清单与处理方式
+
+| 文件 | 性质 | 处理 |
+|---|---|---|
+| `arch/arm64/boot/dts/exynos/exynos7420-zeroflte.dts` | 自建 | **新建**（7.4 里一个 exynos7420 DTS 都没有，21 个 .dts 只有 2200/5433/7870/7885/850/axis） |
+| `...-zeroflte-touch-{gpio,power,power-test,test}.*` | 自建测试 DTS | 新建（或放弃，只是调试用） |
+| `drivers/pci/controller/dwc/pci-exynos7420.c` | 自写 701 行 | **新建**（API 兼容，直接拷 + 改 Kconfig/Makefile） |
+| `drivers/input/keyboard/cypress-mbr-touchkey.c` | 自写 | 新建 |
+| `drivers/power/supply/max77843-charger.c` | 自写 | 新建 |
+| `drivers/power/supply/max77843_fuelgauge.c` | 自写 | 新建 |
+| `drivers/regulator/s2mpb02-regulator.c` | 自写 | 新建 |
+| `include/linux/dsh_diag.h` / `init/dsh_debug.c` / `init/dsh_watchdog.c` | 自建调试设施 | 新建 + 在 `init/Makefile` 加条目（当前 7.4 里 0 处 dsh） |
+| `drivers/gpu/drm/tiny/simpledrm-g9209-copy.h` | 自写（早期 bring-up） | 可放弃（现在用真 DECON 驱动了） |
+| **`drivers/char/mem.c`** | **上游搬家** | 见 A.4 |
+| **`drivers/gpu/drm/tiny/simpledrm.c`** | **上游搬家** | 见 A.4 |
+
+---
+
+## A.4 两处上游搬家（必须改路径）
+
+### (1) `/dev/mem`：`drivers/char/mem.c` → 没了
+
+```
+7.4-rc5 现状：
+  drivers/char/ 只有 26 个 .c，**没有 mem.c**
+  drivers/char/Kconfig 里 `config DEVMEM` 还在（default y）—— 只是为了兼容旧 .config
+  drivers/char/Makefile 里**没有 mem.o 了**（6.6 是 `obj-y += mem.o random.o`）
+  find 全树 */char/mem.c → 不存在
+  kernel/resource.c 里有 devmem 相关逻辑（新实现位置）
+
+我们的 patch 内容（只有 4 行，bring-up 调试桩）：
+  +	extern void dsh_mark(unsigned long);
+  +	extern void dsh_diag_tick_test(void);
+  +	dsh_mark(0x4401);
+  +	dsh_diag_tick_test();
+⇒ **7.4 迁移直接放弃这个 patch**（如果需要 dsh_mark，改到 kernel/resource.c 的对应位置）
+```
+
+### (2) simpledrm：`drivers/gpu/drm/tiny/` → `drivers/gpu/drm/sysfb/`
+
+```
+6.6:  drivers/gpu/drm/tiny/simpledrm.c
+7.4:  drivers/gpu/drm/sysfb/simpledrm.c   ← 连带 Makefile 一起搬
+      drivers/gpu/drm/sysfb/Makefile
+⇒ patch 里的路径要改。不过我们现在用真的 exynos DECON 驱动了，
+  simpledrm 只在最早 bring-up 阶段有用，**可以考虑整个放弃**。
+```
+
+---
+
+## A.5 建议的迁移顺序（基于实测修正）
+
+| 顺序 | 内容 | 实测难度 |
+|---|---|---|
+| 1 | 拷入 12 个自建文件（PCIe/触摸按键/充电/电量计/regulator/s2mpb02/dsh_*/DTS） | **低** — 直接用 |
+| 2 | 各子系统 Kconfig + Makefile 加条目 | 低 |
+| 3 | `arch/arm64/kernel/head.S` 的两处改动（`clear_page_tables` 内联 + `dsh_vectors`） | **中高** — 需手工对位，7.4 的 head.S 结构可能变 |
+| 4 | DTS（新建 `exynos7420-zeroflte.dts`，并给 `exynos7.dtsi` 加我们的节点） | 中 |
+| 5 | `drivers/pci/controller/dwc/pci-exynos7420.c` + 两个 WiFi 补丁 | **低** — API 兼容 |
+| 6 | `clk-exynos7.c` / `exynos-pm-domains.c` / `exynos_mct.c` / `arm_arch_timer.c` | 中 |
+| 7 | `exynos_drm` 系列（DECON7 + TE） | **低-中** — ops 结构没变 |
+| 8 | `ufs-exynos.c` / `phy-*ufs.c` | 中 |
+| 9 | `max77843-*` / `s2mps11.c` | 低 |
+| 10 | `stmfts.c` | 低 |
+| 11 | `sound/soc`（CS47L85/MADERA/WM_ADSP） | 中（音频本来就部分工作） |
+| 12 | **放弃** `drivers/char/mem.c`、`simpledrm.c`、`simpledrm-g9209-copy.h` 三个 patch | — |
+
+---
+
+## A.6 编译前必做
+
+```bash
+cd src/linux-7.4-rc5
+# 1. 先确认可以用我们的 config 起底（会有一堆 new symbol 需要回答）
+cp ~/g9209-mainline-port/configs/g9209-6.6-p412.config .config
+make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+# 2. ⚠️ 立刻检查我们的关键符号有没有被 olddefconfig 静默删掉
+grep -E '^CONFIG_(PCI_EXYNOS7420|REGULATOR_S2MPS15_CPU|FUEL_GAUGE_MAX77843|CHARGER_MAX77843|KEYBOARD_CYPRESS_MBR_TOUCHKEY|SND_SOC_ZEROFLTE|BRCMFMAC|ZRAM|F2FS_FS)=' .config
+# 全部应为 y 或 m。有缺的就是 Kconfig 条目没搬过来
+
+# 3. 编
+make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j16 \
+     Image exynos/exynos7420-zeroflte.dtb modules
+```
+
+**⇒ 打包/刷机流程不变，见第 3.4 / 3.5 节（`tools/g9209-mkboot.py` 照用，它以
+  `boot-images/boot-p412-working.img` 为基准时完全不依赖内核版本）。**

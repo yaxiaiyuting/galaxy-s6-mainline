@@ -1,0 +1,21 @@
+# 内核源码树（体积太大，不进仓库；用 src/ 下的脚本重新获取）
+src/linux-*/
+src/*.tar.xz
+src/*.tar.gz
+
+# 编译产物
+*.o
+*.ko
+*.mod
+*.mod.c
+*.cmd
+.tmp_versions/
+Module.symvers
+modules.order
+vmlinux
+System.map
+.config
+
+# 临时
+*.tmp
+*.log
