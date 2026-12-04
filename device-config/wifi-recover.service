@@ -1,0 +1,7 @@
+[Unit]
+Description=G9209 WiFi auto-recover (brcmfmac firmware hang)
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/wifi-recover.sh

@@ -1,0 +1,7 @@
+[Unit]
+Description=G9209 WiFi auto-recover every 60s
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=60s
+[Install]
+WantedBy=timers.target
