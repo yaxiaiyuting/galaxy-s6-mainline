@@ -1,0 +1,68 @@
+--- /tmp/arm_arch_timer.c.orig	2026-12-04 18:43:32.216698662 +0000
++++ /home/duanjb666/g9209-mainline-port/src/linux-7.4-rc5/drivers/clocksource/arm_arch_timer.c	2026-12-04 18:43:32.221072166 +0000
+@@ -22,6 +22,7 @@
+ #include <linux/of_irq.h>
+ #include <linux/of_address.h>
+ #include <linux/io.h>
++#include <linux/math64.h>
+ #include <linux/slab.h>
+ #include <linux/sched/clock.h>
+ #include <linux/sched_clock.h>
+@@ -410,6 +411,57 @@
+ 		.disable_compat_vdso = true,
+ 	},
+ #endif
++#ifdef CONFIG_ARM64
++	/*
++	 * DSH: Exynos7420 (SM-G9209 / zeroflte) -- broken firmware and CNTVOFF.
++	 *
++	 * The boot chain (S-Boot/secure monitor -> uniLoader -> kernel) enters
++	 * Linux at EL1 on every CPU and never programs CNTVOFF_EL2.  An arm64
++	 * kernel only clears CNTVOFF in __init_el2_timers (el2_setup.h), i.e.
++	 * when it is entered at EL2; CNTVOFF itself is writable only from EL2,
++	 * so at EL1 the kernel cannot fix it up.
++	 *
++	 * With mainline's "booted at EL1 -> use CNTVCT" policy every CPU then
++	 * reads a virtual counter carrying its own random offset (arm64
++	 * booting.rst requires CNTVOFF to be programmed with a consistent
++	 * value by the firmware when entering the kernel at EL1).
++	 *
++	 * Consequences: sched_clock()/printk timestamps differ per CPU, and
++	 * the timekeeper's global cycle_last is updated in one CPU's counter
++	 * domain while other CPUs read theirs, producing multi-second and
++	 * even 2^56-cycle time jumps (after which no hrtimer fires again).
++	 *
++	 * The vendor DT describes exactly this hardware: the arch timer is
++	 * "use-clocksource-only; use-physical-timer" and the MCT is
++	 * "use-clockevent-only".  The architected system counter read through
++	 * CNTPCT is global (the system counter is shared by all CPUs), so
++	 * pretending to be a counter-read erratum makes the OOL workaround
++	 * framework redirect the "virtual" read to CNTPCT, use the stable
++	 * (out-of-line) accessors and disable the vDSO fast path (see
++	 * arch_timer_enable_workaround(): it clears vdso_clock_mode whenever
++	 * ->read_cntvct_el0 is set, because the arm64 vDSO always reads
++	 * CNTVCT).
++	 *
++	 * Matching is done on the timer node itself (arch_timer_of_init() ->
++	 * arch_timer_check_ool_workaround(ate_match_dt, np)), so the property
++	 * has to live in the /timer node.  uniLoader already injects
++	 * "arm,cpu-registers-not-fw-configured" there and the zeroflte board
++	 * DTS sets it too; "use-physical-timer" is accepted as an alias so the
++	 * stock/vendor DTB keeps working unchanged.
++	 */
++	{
++		.match_type = ate_match_dt,
++		.id = "arm,cpu-registers-not-fw-configured",
++		.desc = "DSH: broken Exynos7420 firmware (CNTVOFF not configured)",
++		.read_cntvct_el0 = arch_counter_get_cntpct,
++	},
++	{
++		.match_type = ate_match_dt,
++		.id = "use-physical-timer",
++		.desc = "DSH: broken Exynos7420 firmware (CNTVOFF not configured)",
++		.read_cntvct_el0 = arch_counter_get_cntpct,
++	},
++#endif
+ };
+ 
+ typedef bool (*ate_match_fn_t)(const struct arch_timer_erratum_workaround *,

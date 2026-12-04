@@ -1,0 +1,51 @@
+From: Jiang Tianyou <jiangtianyou189@qq.com>
+Subject: [PATCH] clocksource/arm_arch_timer: honour arm,cpu-registers-not-fw-configured on arm64
+
+The "arm,cpu-registers-not-fw-configured" DT property is documented in
+Documentation/devicetree/bindings/timer/arm,arch_timer.yaml and makes the
+driver fall back to the physical counter, but arch_timer_of_init() gates it
+on IS_ENABLED(CONFIG_ARM) only, so it is silently ignored on arm64.
+
+This is unfortunate for two reasons.
+
+First, at least one arm64 platform already carries the property:
+arch/arm64/boot/dts/aspeed/aspeed-g7-a35.dtsi sets it in its timer node,
+where it currently has no effect.
+
+Second, arm64/booting.rst requires firmware that enters the kernel at
+EL1 to program CNTVOFF_EL2 with a consistent value.  CNTVOFF is only
+writable from EL2, so if firmware omits this the kernel cannot repair it
+afterwards and every CPU ends up with its own arbitrary offset in CNTVCT.
+On such a platform arch_timer_select_ppi() picks ARCH_TIMER_VIRT_PPI and
+the virtual counter is unusable as a clocksource; printk timestamps jump by
+billions of ticks between CPUs.
+
+Allow arm64 platforms to opt into the physical counter through the same
+property, and update the binding description accordingly.
+
+Tested on Samsung Galaxy S6 (Exynos 7420, zeroflte), whose S-Boot/secure
+monitor enters Linux at EL1 on every CPU without programming CNTVOFF_EL2.
+With this change and the property added to the board timer node, printk
+timestamps become monotonic across CPUs.
+
+Signed-off-by: Jiang Tianyou <jiangtianyou189@qq.com>
+---
+--- a/drivers/clocksource/arm_arch_timer.c
++++ b/drivers/clocksource/arm_arch_timer.c
+@@ -1191,8 +1191,15 @@
+ 	/*
+ 	 * If we cannot rely on firmware initializing the timer registers then
+ 	 * we should use the physical timers instead.
++	 *
++	 * arm64 firmwares are also allowed to violate arm64/booting.rst by
++	 * entering the kernel at EL1 without programming CNTVOFF_EL2 to a
++	 * consistent value.  CNTVOFF is writable from EL2 only, so the kernel
++	 * cannot correct it afterwards and every CPU ends up with its own
++	 * offset in CNTVCT.  Honour the same property on arm64 so such
++	 * platforms can fall back to the physical counter.
+ 	 */
+-	if (IS_ENABLED(CONFIG_ARM) &&
++	if ((IS_ENABLED(CONFIG_ARM) || IS_ENABLED(CONFIG_ARM64)) &&
+ 	    of_property_read_bool(np, "arm,cpu-registers-not-fw-configured"))
+ 		arch_timer_uses_ppi = ARCH_TIMER_PHYS_SECURE_PPI;
+ 	else

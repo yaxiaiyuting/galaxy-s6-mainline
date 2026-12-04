@@ -1,0 +1,19 @@
+--- a/drivers/clocksource/arm_arch_timer.c
++++ b/drivers/clocksource/arm_arch_timer.c
+@@ -1191,8 +1191,15 @@
+ 	/*
+ 	 * If we cannot rely on firmware initializing the timer registers then
+ 	 * we should use the physical timers instead.
++	 *
++	 * arm64 firmwares are also allowed to violate arm64/booting.rst by
++	 * entering the kernel at EL1 without programming CNTVOFF_EL2 to a
++	 * consistent value.  CNTVOFF is writable from EL2 only, so the kernel
++	 * cannot correct it afterwards and every CPU ends up with its own
++	 * offset in CNTVCT.  Honour the same property on arm64 so such
++	 * platforms can fall back to the physical counter.
+ 	 */
+-	if (IS_ENABLED(CONFIG_ARM) &&
++	if ((IS_ENABLED(CONFIG_ARM) || IS_ENABLED(CONFIG_ARM64)) &&
+ 	    of_property_read_bool(np, "arm,cpu-registers-not-fw-configured"))
+ 		arch_timer_uses_ppi = ARCH_TIMER_PHYS_SECURE_PPI;
+ 	else
