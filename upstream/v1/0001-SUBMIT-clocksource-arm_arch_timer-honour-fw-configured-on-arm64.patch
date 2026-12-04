@@ -1,5 +1,5 @@
 From: Jiang Tianyou <jiangtianyou189@qq.com>
-Subject: [PATCH] clocksource/arm_arch_timer: honour arm,cpu-registers-not-fw-configured on arm64
+Subject: [PATCH 1/2] clocksource/arm_arch_timer: honour arm,cpu-registers-not-fw-configured on arm64
 
 The "arm,cpu-registers-not-fw-configured" DT property is documented in
 Documentation/devicetree/bindings/timer/arm,arch_timer.yaml and makes the

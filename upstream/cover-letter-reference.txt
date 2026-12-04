@@ -1,0 +1,48 @@
+From 2043734b9998d6e0cbd804467cc0f0e098aef15f Mon Sep 17 00:00:00 2001
+From: Jiang Tianyou <jiangtianyou189@qq.com>
+Date: Fri, 4 Dec 2026 18:52:31 +0000
+Subject: [PATCH 0/4] arm64 timer property and Exynos System MMU fixes
+
+This series contains two independent fixes that are needed to boot Linux
+on an Exynos 7420 based board (Samsung Galaxy S6, zeroflte).  It is sent
+as two threads: patches 1-2 go to the clocksource and devicetree
+maintainers, patches 3-4 to the IOMMU maintainers.
+
+Patches 1-2 let arm64 platforms use the existing
+"arm,cpu-registers-not-fw-configured" property.  Firmware that enters the
+kernel at EL1 without programming CNTVOFF_EL2 to a consistent value leaves
+every CPU with its own offset in CNTVCT, and since CNTVOFF is writable from
+EL2 only, the kernel cannot repair it.  Such platforms have to fall back to
+the physical counter, which the property already requests, but the driver
+ignored it on arm64 and the binding said it was 32-bit only.
+
+Patches 3-4 make the Exynos System MMU driver work on controllers whose
+register block lives in the display power and clock domain.  Reading the
+version register in ->probe() hangs the SoC, and enabling translation
+before the master scans IOVA-mapped buffers faults on the framebuffer
+that was inherited from the bootloader.  The driver now takes the
+version from the match data of a new compatible, waits for the master to
+report that it is ready, and the new compatible is documented.
+
+Both changes were tested on the board above; see the individual patches
+for the details.
+
+Jiang Tianyou (4):
+  clocksource/arm_arch_timer: honour arm,cpu-registers-not-fw-configured
+    on arm64
+  dt-bindings: timer: allow arm,cpu-registers-not-fw-configured on arm64
+  iommu/exynos: do not touch a System MMU before its master is ready
+  dt-bindings: iommu: document samsung,exynos7420-sysmmu
+
+ .../bindings/iommu/samsung,sysmmu.yaml        |   4 +-
+ .../bindings/timer/arm,arch_timer.yaml        |   9 +-
+ MAINTAINERS                                   |   1 +
+ drivers/clocksource/arm_arch_timer.c          |   9 +-
+ drivers/iommu/exynos-iommu.c                  | 157 +++++++++++++++++-
+ include/linux/soc/samsung/exynos-iommu.h      |  32 ++++
+ 6 files changed, 198 insertions(+), 14 deletions(-)
+ create mode 100644 include/linux/soc/samsung/exynos-iommu.h
+
+-- 
+2.56.1
+

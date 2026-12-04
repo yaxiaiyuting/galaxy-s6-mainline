@@ -1,0 +1,391 @@
+From 00972a72ebca6da1a11e9313056c2698730c88cd Mon Sep 17 00:00:00 2001
+From: Jiang Tianyou <jiangtianyou189@qq.com>
+Date: Fri, 4 Dec 2026 18:52:23 +0000
+Subject: [PATCH 1/2] iommu/exynos: do not touch a System MMU before its master is
+ ready
+
+On Exynos7420 the System MMU register blocks live in the DISP power and
+clock domain and are only accessible once the master (the display
+controller) has powered that domain up.  The driver reads REG_MMU_VERSION
+from ->probe(), which is its first MMIO access and happens while the block
+is still unpowered.  Such a transfer never completes on this SoC's AXI bus,
+so the CPU hangs silently and no fault is ever reported.  Make the driver
+usable there.
+
+First, the hardware version cannot come from the version register for such
+controllers.  Add match data for a new "samsung,exynos7420-sysmmu"
+compatible carrying the version and the register layout, and only fall back
+to __sysmmu_get_version() when there is no match data.  The compatible is
+documented in the following patch.
+
+Second, the System MMUs have to stay disabled until the master scans
+buffers that were mapped through this IOMMU domain.  A domain is attached
+long before that: the display controller keeps scanning the framebuffer it
+inherited from the bootloader, which is not mapped, so enabling translation
+at attach time produces unrecoverable faults.  The System MMU also shares
+the master's clock, so briefly gating that clock wedges the interconnect as
+well.  Record the state in struct exynos_iommu_owner and add
+exynos_iommu_master_ready(), which the master calls once it is about to
+scan IOVA-mapped buffers.  exynos_iommu_map_identity() is its companion:
+the master uses it to keep the framebuffer inherited from the bootloader
+readable by mapping it one to one.
+
+Both helpers are Exynos specific, so they are declared in
+include/linux/soc/samsung/exynos-iommu.h, next to the other Exynos SoC
+headers, and not in include/linux/iommu.h, which describes the generic
+IOMMU API.  The header provides stubs when CONFIG_EXYNOS_IOMMU is disabled
+so that masters can be built without the IOMMU driver; the display
+controller patch that calls the helpers is sent separately.
+
+Third, of_xlate() must not give up when the System MMU has not been created
+yet.  Masters probe before the System MMU platform devices, and the -ENODEV
+returned in that case drops the IOMMU from the master for good.  Return
+-EPROBE_DEFER instead, after put_device() dropped the reference taken by
+of_find_device_by_node(), so that the master is retried.
+
+A few smaller fixes are needed to make the driver work on this SoC:
+
+ - do not panic() when an installed fault handler could not handle a fault:
+   a transient fault during the handover from the bootloader's framebuffer
+   to the DRM one must not take the system down;
+ - disable runtime PM again and clear the global dma_dev pointer when probe
+   fails after pm_runtime_enable();
+ - only save and restore the state of System MMUs that are actually active;
+ - refuse to program a System MMU whose clocks did not resolve, as an
+   access to an unclocked block hangs the interconnect instead of faulting;
+ - use module_init()/module_exit() and add the missing MODULE_* tags.
+
+Tested on Samsung Galaxy S6 (Exynos 7420, zeroflte) with the DECON driver
+scanning out through this IOMMU: the kernel no longer hangs while probing
+the System MMUs, and the first commit of a DMA-mapped framebuffer enables
+translation without faults.
+
+Signed-off-by: Jiang Tianyou <jiangtianyou189@qq.com>
+---
+ MAINTAINERS                              |   1 +
+ drivers/iommu/exynos-iommu.c             | 157 +++++++++++++++++++++--
+ include/linux/soc/samsung/exynos-iommu.h |  32 +++++
+ 3 files changed, 181 insertions(+), 9 deletions(-)
+ create mode 100644 include/linux/soc/samsung/exynos-iommu.h
+
+diff --git a/MAINTAINERS b/MAINTAINERS
+index 84cb98e..f0d0330 100644
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -10203,6 +10203,7 @@ M:	Marek Szyprowski <m.szyprowski@samsung.com>
+ L:	iommu@lists.linux.dev
+ S:	Maintained
+ F:	drivers/iommu/exynos-iommu.c
++F:	include/linux/soc/samsung/exynos-iommu.h
+ 
+ F2FS FILE SYSTEM
+ M:	Jaegeuk Kim <jaegeuk@kernel.org>
+diff --git a/drivers/iommu/exynos-iommu.c b/drivers/iommu/exynos-iommu.c
+index 7c337ba..dfda6f7 100644
+--- a/drivers/iommu/exynos-iommu.c
++++ b/drivers/iommu/exynos-iommu.c
+@@ -21,7 +21,9 @@
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/sizes.h>
+ #include <linux/slab.h>
++#include <linux/soc/samsung/exynos-iommu.h>
+ 
+ #include "dma-iommu.h"
+ #include "iommu-pages.h"
+@@ -244,6 +246,7 @@ struct exynos_iommu_owner {
+ 	struct list_head controllers;	/* list of sysmmu_drvdata.owner_node */
+ 	struct iommu_domain *domain;	/* domain this device is attached */
+ 	struct mutex rpm_lock;		/* for runtime pm of all sysmmus */
++	bool ready;			/* master uses IOVA-mapped buffers */
+ };
+ 
+ /*
+@@ -428,6 +431,32 @@ static const struct sysmmu_variant sysmmu_v7_vm_variant = {
+ 	.get_fault_info	= exynos_sysmmu_v7_get_fault_info,
+ };
+ 
++/*
++ * Quirk data for controllers that must not be touched from ->probe().
++ *
++ * On Exynos7420 the System MMU register block is part of the DISP power and
++ * clock domain and is only accessible once the master (DECON) has powered the
++ * display up.  The generic probe path reads REG_MMU_VERSION, which is then the
++ * first - and fatal - MMIO access: a transfer to an unpowered block never
++ * completes on this SoC's AXI bus, so the CPU hangs silently and no fault is
++ * ever reported.
++ *
++ * Controllers carrying quirk data take their version and register layout from
++ * this table instead of from the version register, and their first register
++ * access is deferred to __sysmmu_enable(), which only runs once the master
++ * reported that it scans IOVA-mapped buffers (see exynos_iommu_master_ready()).
++ */
++struct exynos_sysmmu_desc {
++	unsigned int version;			/* hardware version to assume */
++	const struct sysmmu_variant *variant;	/* register layout to assume */
++};
++
++/* Exynos7420: SysMMU v6, register layout identical to v5 */
++static const struct exynos_sysmmu_desc exynos7420_sysmmu_desc = {
++	.version = MAKE_MMU_VER(6, 0),
++	.variant = &sysmmu_v5_variant,
++};
++
+ static struct exynos_iommu_domain *to_exynos_domain(struct iommu_domain *dom)
+ {
+ 	return container_of(dom, struct exynos_iommu_domain, domain);
+@@ -603,8 +632,15 @@ static irqreturn_t exynos_sysmmu_irq(int irq, void *dev_id)
+ 		ret = report_iommu_fault(&data->domain->domain, data->master,
+ 					 fault.addr, fault.type);
+ 	}
++	/*
++	 * A fault handler registered with iommu_set_fault_handler() decides
++	 * whether the fault is fatal.  Do not panic when it could not handle
++	 * the fault: a transient fault during the handover from the
++	 * bootloader's framebuffer to the DRM one must not take the system
++	 * down.
++	 */
+ 	if (ret)
+-		panic("Unrecoverable System MMU Fault!");
++		dev_err(data->sysmmu, "Unhandled System MMU fault\n");
+ 
+ out:
+ 	writel(1 << itype, SYSMMU_REG(data, int_clear));
+@@ -664,6 +700,18 @@ static void __sysmmu_enable(struct sysmmu_drvdata *data)
+ {
+ 	unsigned long flags;
+ 
++	/*
++	 * Never program a SYSMMU whose clocks did not resolve: on Exynos7420
++	 * an access to an unclocked block hangs the interconnect instead of
++	 * faulting, and this function is reachable from runtime resume and
++	 * from exynos_iommu_master_ready() as well as from ->probe().
++	 */
++	if (!data->aclk || !data->pclk) {
++		dev_err(data->sysmmu,
++			"refusing to enable: aclk/pclk not available\n");
++		return;
++	}
++
+ 	__sysmmu_enable_clocks(data);
+ 
+ 	spin_lock_irqsave(&data->lock, flags);
+@@ -755,6 +803,7 @@ static const struct iommu_ops exynos_iommu_ops;
+ 
+ static int exynos_sysmmu_probe(struct platform_device *pdev)
+ {
++	const struct exynos_sysmmu_desc *desc;
+ 	int irq, ret;
+ 	struct device *dev = &pdev->dev;
+ 	struct sysmmu_drvdata *data;
+@@ -804,7 +853,13 @@ static int exynos_sysmmu_probe(struct platform_device *pdev)
+ 	data->sysmmu = dev;
+ 	spin_lock_init(&data->lock);
+ 
+-	__sysmmu_get_version(data);
++	desc = of_device_get_match_data(dev);
++	if (desc) {
++		data->version = desc->version;
++		data->variant = desc->variant;
++	} else {
++		__sysmmu_get_version(data);
++	}
+ 
+ 	ret = iommu_device_sysfs_add(&data->iommu, &pdev->dev, NULL,
+ 				     dev_name(data->sysmmu));
+@@ -829,7 +884,7 @@ static int exynos_sysmmu_probe(struct platform_device *pdev)
+ 		ret = dma_set_mask(dev, DMA_BIT_MASK(36));
+ 		if (ret) {
+ 			dev_err(dev, "Unable to set DMA mask: %d\n", ret);
+-			goto err_dma_set_mask;
++			goto err_sysfs_remove;
+ 		}
+ 	}
+ 
+@@ -844,11 +899,15 @@ static int exynos_sysmmu_probe(struct platform_device *pdev)
+ 
+ 	ret = iommu_device_register(&data->iommu, &exynos_iommu_ops, dev);
+ 	if (ret)
+-		goto err_dma_set_mask;
++		goto err_runtime_disable;
+ 
+ 	return 0;
+ 
+-err_dma_set_mask:
++err_runtime_disable:
++	pm_runtime_disable(dev);
++	if (dma_dev == dev)
++		dma_dev = NULL;
++err_sysfs_remove:
+ 	iommu_device_sysfs_remove(&data->iommu);
+ 	return ret;
+ }
+@@ -862,7 +921,7 @@ static int __maybe_unused exynos_sysmmu_suspend(struct device *dev)
+ 		struct exynos_iommu_owner *owner = dev_iommu_priv_get(master);
+ 
+ 		mutex_lock(&owner->rpm_lock);
+-		if (data->domain) {
++		if (data->domain && data->active) {
+ 			dev_dbg(data->sysmmu, "saving state\n");
+ 			__sysmmu_disable(data);
+ 		}
+@@ -880,7 +939,13 @@ static int __maybe_unused exynos_sysmmu_resume(struct device *dev)
+ 		struct exynos_iommu_owner *owner = dev_iommu_priv_get(master);
+ 
+ 		mutex_lock(&owner->rpm_lock);
+-		if (data->domain) {
++		/*
++		 * Do not touch the SYSMMU until the master reported that it
++		 * scans IOVA-mapped buffers: bringing it up earlier makes the
++		 * master fault on the bootloader's physical framebuffer, and
++		 * gating the master clock then wedges the interconnect.
++		 */
++		if (data->domain && owner->ready && !data->active) {
+ 			dev_dbg(data->sysmmu, "restoring state\n");
+ 			__sysmmu_enable(data);
+ 		}
+@@ -896,6 +961,12 @@ static const struct dev_pm_ops sysmmu_pm_ops = {
+ };
+ 
+ static const struct of_device_id sysmmu_of_match[] = {
++	/*
++	 * Exynos7420 (SysMMU v6): version and register layout come from the
++	 * match data, because ->probe() must not access the registers.
++	 */
++	{ .compatible	= "samsung,exynos7420-sysmmu",
++	  .data		= &exynos7420_sysmmu_desc, },
+ 	{ .compatible	= "samsung,exynos-sysmmu", },
+ 	{ },
+ };
+@@ -1107,6 +1178,62 @@ static int exynos_iommu_attach_device(struct iommu_domain *iommu_domain,
+ 	return 0;
+ }
+ 
++/**
++ * exynos_iommu_master_ready - enable translation for a master device
++ * @master: master device (e.g. DECON) whose System MMUs should be enabled
++ *
++ * The master driver calls this once it scans buffers that were mapped through
++ * this IOMMU domain.  The System MMUs are kept disabled until then, because
++ * enabling them while the hardware still scans a bootloader-provided physical
++ * framebuffer causes unrecoverable translation faults.
++ */
++void exynos_iommu_master_ready(struct device *master)
++{
++	struct exynos_iommu_owner *owner = dev_iommu_priv_get(master);
++	struct sysmmu_drvdata *data;
++
++	if (!owner)
++		return;
++
++	mutex_lock(&owner->rpm_lock);
++	if (!owner->ready) {
++		owner->ready = true;
++		list_for_each_entry(data, &owner->controllers, owner_node)
++			if (data->domain && !data->active)
++				__sysmmu_enable(data);
++	}
++	mutex_unlock(&owner->rpm_lock);
++}
++EXPORT_SYMBOL_GPL(exynos_iommu_master_ready);
++
++/**
++ * exynos_iommu_map_identity - map a physical range one-to-one
++ * @master: master device whose IOMMU domain should be used
++ * @phys: start of the physical range
++ * @size: size of the range in bytes
++ *
++ * Used by the display driver to keep the framebuffer it inherited from the
++ * bootloader accessible once the System MMUs start translating.
++ *
++ * Return: 0 on success, negative error code on failure.
++ */
++int exynos_iommu_map_identity(struct device *master, phys_addr_t phys,
++			      size_t size)
++{
++	struct exynos_iommu_owner *owner = dev_iommu_priv_get(master);
++	phys_addr_t start, end;
++
++	if (!owner || !owner->domain)
++		return -ENODEV;
++
++	start = ALIGN_DOWN(phys, SZ_2M);
++	end = ALIGN(phys + size, SZ_2M);
++
++	return iommu_map(owner->domain, start, start, end - start,
++			 IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
++}
++EXPORT_SYMBOL_GPL(exynos_iommu_map_identity);
++
+ static sysmmu_pte_t *alloc_lv2entry(struct exynos_iommu_domain *domain,
+ 		sysmmu_pte_t *sent, sysmmu_iova_t iova, short *pgcounter)
+ {
+@@ -1477,7 +1604,7 @@ static int exynos_iommu_of_xlate(struct device *dev,
+ 	data = platform_get_drvdata(sysmmu);
+ 	put_device(&sysmmu->dev);
+ 	if (!data)
+-		return -ENODEV;
++		return -EPROBE_DEFER;
+ 
+ 	if (!owner) {
+ 		owner = kzalloc_obj(*owner);
+@@ -1557,4 +1684,16 @@ err_zero_lv2:
+ 	kmem_cache_destroy(lv2table_kmem_cache);
+ 	return ret;
+ }
+-core_initcall(exynos_iommu_init);
++
++static void __exit exynos_iommu_exit(void)
++{
++	platform_driver_unregister(&exynos_sysmmu_driver);
++	kmem_cache_free(lv2table_kmem_cache, zero_lv2_table);
++	kmem_cache_destroy(lv2table_kmem_cache);
++}
++
++module_init(exynos_iommu_init);
++module_exit(exynos_iommu_exit);
++
++MODULE_DESCRIPTION("Samsung Exynos IOMMU (System MMU) driver");
++MODULE_LICENSE("GPL");
+diff --git a/include/linux/soc/samsung/exynos-iommu.h b/include/linux/soc/samsung/exynos-iommu.h
+new file mode 100644
+index 0000000..2d44e0c
+--- /dev/null
++++ b/include/linux/soc/samsung/exynos-iommu.h
+@@ -0,0 +1,32 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Copyright (C) 2026 Jiang Tianyou
++ *
++ * Interface between the Exynos System MMU driver and the multimedia masters
++ * (currently the display controller) that need to control when address
++ * translation is turned on.
++ */
++
++#ifndef __LINUX_SOC_SAMSUNG_EXYNOS_IOMMU_H
++#define __LINUX_SOC_SAMSUNG_EXYNOS_IOMMU_H
++
++#include <linux/errno.h>
++#include <linux/kconfig.h>
++#include <linux/types.h>
++
++struct device;
++
++#if IS_ENABLED(CONFIG_EXYNOS_IOMMU)
++void exynos_iommu_master_ready(struct device *master);
++int exynos_iommu_map_identity(struct device *master, phys_addr_t phys,
++			      size_t size);
++#else
++static inline void exynos_iommu_master_ready(struct device *master) { }
++static inline int exynos_iommu_map_identity(struct device *master,
++					    phys_addr_t phys, size_t size)
++{
++	return -ENODEV;
++}
++#endif
++
++#endif /* __LINUX_SOC_SAMSUNG_EXYNOS_IOMMU_H */
+-- 
+2.56.1
+

@@ -1,0 +1,36 @@
+From 2043734b9998d6e0cbd804467cc0f0e098aef15f Mon Sep 17 00:00:00 2001
+From: Jiang Tianyou <jiangtianyou189@qq.com>
+Date: Fri, 4 Dec 2026 18:52:23 +0000
+Subject: [PATCH 2/2] dt-bindings: iommu: document samsung,exynos7420-sysmmu
+
+Exynos7420 keeps its System MMU register blocks in the display power and
+clock domain, so the register block can only be accessed once the master
+powered that domain up.  The driver therefore cannot read
+REG_MMU_VERSION in ->probe() and takes the hardware version from the
+compatible instead, which requires a distinct compatible string.
+
+Document it next to the existing "samsung,exynos-sysmmu" one.
+
+Signed-off-by: Jiang Tianyou <jiangtianyou189@qq.com>
+---
+ Documentation/devicetree/bindings/iommu/samsung,sysmmu.yaml | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/devicetree/bindings/iommu/samsung,sysmmu.yaml b/Documentation/devicetree/bindings/iommu/samsung,sysmmu.yaml
+index 672a0be..7608b11 100644
+--- a/Documentation/devicetree/bindings/iommu/samsung,sysmmu.yaml
++++ b/Documentation/devicetree/bindings/iommu/samsung,sysmmu.yaml
+@@ -39,7 +39,9 @@ description: |+
+ 
+ properties:
+   compatible:
+-    const: samsung,exynos-sysmmu
++    enum:
++      - samsung,exynos-sysmmu
++      - samsung,exynos7420-sysmmu
+ 
+   reg:
+     maxItems: 1
+-- 
+2.56.1
+

@@ -1,0 +1,48 @@
+From 50eababf5228ae1387840b387b16b768233aa4aa Mon Sep 17 00:00:00 2001
+From: Jiang Tianyou <jiangtianyou189@qq.com>
+Date: Fri, 4 Dec 2026 18:52:23 +0000
+Subject: [PATCH 2/2] dt-bindings: timer: allow arm,cpu-registers-not-fw-configured
+ on arm64
+
+The "arm,cpu-registers-not-fw-configured" property tells the timer driver
+that firmware did not initialize the generic timer CPU registers, so the
+virtual counter cannot be used.  Its description restricts the property to
+32-bit systems which follow the ARMv7 architected reset values, but arm64
+firmware can violate the same assumption.
+
+Documentation/arch/arm64/booting.rst requires firmware that enters the
+kernel at EL1 to program CNTVOFF_EL2 with a consistent value on every CPU.
+CNTVOFF is writable from EL2 only, so firmware that ignores this
+requirement leaves the kernel with a virtual counter whose offset differs
+per CPU, and the kernel cannot correct it from EL1.  Falling back to the
+physical counter, which is what this property requests, is then the only
+option on arm64 as well.
+
+Signed-off-by: Jiang Tianyou <jiangtianyou189@qq.com>
+---
+ .../devicetree/bindings/timer/arm,arch_timer.yaml        | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/timer/arm,arch_timer.yaml b/Documentation/devicetree/bindings/timer/arm,arch_timer.yaml
+index c65e48a..d6bc786 100644
+--- a/Documentation/devicetree/bindings/timer/arm,arch_timer.yaml
++++ b/Documentation/devicetree/bindings/timer/arm,arch_timer.yaml
+@@ -86,9 +86,12 @@ properties:
+   arm,cpu-registers-not-fw-configured:
+     type: boolean
+     description: Firmware does not initialize any of the generic timer CPU
+-      registers, which contain their architecturally-defined reset values. Only
+-      supported for 32-bit systems which follow the ARMv7 architected reset
+-      values.
++      registers, which contain their architecturally-defined reset values. On
++      32-bit systems this means firmware which follows the ARMv7 architected
++      reset values. On 64-bit systems it means firmware which enters the
++      kernel at EL1 without programming CNTVOFF_EL2 to a consistent value;
++      CNTVOFF is writable from EL2 only, so the kernel cannot correct it
++      afterwards and the virtual counter is unusable.
+ 
+   arm,no-tick-in-suspend:
+     type: boolean
+-- 
+2.56.1
+
