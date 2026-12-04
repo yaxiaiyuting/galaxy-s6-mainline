@@ -1,0 +1,110 @@
+diff --git a/Documentation/devicetree/bindings/gpu/arm,mali-midgard.yaml b/Documentation/devicetree/bindings/gpu/arm,mali-midgard.yaml
+index a7192622e12054843779e61ca68daf7d56493100..9d5c1f8bc4f542286766f26ac6ac772a60485905 100644
+--- a/Documentation/devicetree/bindings/gpu/arm,mali-midgard.yaml
++++ b/Documentation/devicetree/bindings/gpu/arm,mali-midgard.yaml
+@@ -39,6 +39,7 @@ properties:
+           - enum:
+               - rockchip,rk3288-mali
+               - samsung,exynos5433-mali
++              - samsung,exynos7420-mali
+           - const: arm,mali-t760
+       - items:
+           - enum:
+@@ -75,13 +76,16 @@ properties:
+ 
+   clocks:
+     minItems: 1
+-    maxItems: 2
++    maxItems: 5
+ 
+   clock-names:
+     minItems: 1
+     items:
+       - const: core
+       - const: bus
++      - const: g3d-mux
++      - const: g3d-pll
++      - const: g3d-safe
+ 
+   mali-supply: true
+   opp-table:
+@@ -128,6 +132,26 @@ required:
+ additionalProperties: false
+ 
+ allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: samsung,exynos7420-mali
++    then:
++      properties:
++        clocks:
++          minItems: 5
++        clock-names:
++          minItems: 5
++      required:
++        - clock-names
++    else:
++      properties:
++        clocks:
++          maxItems: 2
++        clock-names:
++          maxItems: 2
++
+   - if:
+       properties:
+         compatible:
+diff --git a/arch/arm64/boot/dts/exynos/Makefile b/arch/arm64/boot/dts/exynos/Makefile
+index a735088cb7d1f54dfe3c3621a1bc678f47c91b5a..76dabdd6f2012f7f844d36380933d74f9e75ca40 100644
+--- a/arch/arm64/boot/dts/exynos/Makefile
++++ b/arch/arm64/boot/dts/exynos/Makefile
+@@ -8,6 +8,7 @@ dtb-$(CONFIG_ARCH_EXYNOS) += \
+ 	exynos5433-tm2e.dtb		\
+ 	exynos7-espresso.dtb		\
+ 	exynos7420-zeroflte.dtb		\
++	exynos7420-zeroflte-gpu-clock-test.dtb \
+ 	exynos7870-a2corelte.dtb	\
+ 	exynos7870-j5y17lte.dtb		\
+ 	exynos7870-j6lte.dtb		\
+diff --git a/arch/arm64/boot/dts/exynos/exynos7420-zeroflte-gpu-clock-test.dts b/arch/arm64/boot/dts/exynos/exynos7420-zeroflte-gpu-clock-test.dts
+new file mode 100644
+index 0000000000000000000000000000000000000000..db36b1563718a4aa2c46da8531011b42092f17e9
+--- /dev/null
++++ b/arch/arm64/boot/dts/exynos/exynos7420-zeroflte-gpu-clock-test.dts
+@@ -0,0 +1,7 @@
++// SPDX-License-Identifier: GPL-2.0
++#include "exynos7420-zeroflte.dts"
++
++/* Exercise Panfrost clock gating with the G3D domain powered. */
++&gpu {
++	compatible = "samsung,exynos7420-mali", "arm,mali-t760";
++};
+diff --git a/drivers/gpu/drm/panfrost/panfrost_devfreq.c b/drivers/gpu/drm/panfrost/panfrost_devfreq.c
+index dc3073b41c013facc3b0dc20ddb9c089ef6bd0a2..5d7e93e9e9fb062d10785be1644b325850d2c567 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_devfreq.c
++++ b/drivers/gpu/drm/panfrost/panfrost_devfreq.c
+@@ -252,6 +252,11 @@ static int panfrost_g3d_strategy_set(void *data, u64 val)
+ 	if (val > PANFROST_G3D_STRATEGY_GATE)
+ 		return -EINVAL;
+ 
++	/* Runtime PM owns the core clock enable reference on these GPUs. */
++	if (val == PANFROST_G3D_STRATEGY_GATE &&
++	    (pfdev->comp->pm_features & BIT(GPU_PM_RT)))
++		return -EOPNOTSUPP;
++
+ 	pfdev->pfdevfreq.g3d_strategy = val;
+ 
+ 	return 0;
+diff --git a/drivers/gpu/drm/panfrost/panfrost_drv.c b/drivers/gpu/drm/panfrost/panfrost_drv.c
+index eeda113037fe0dae0e005b8ad11c704a8ba6e2ad..44be699de92ca684e1c06d7b4edbc6c1e9c351e5 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_drv.c
++++ b/drivers/gpu/drm/panfrost/panfrost_drv.c
+@@ -981,6 +981,7 @@ static const struct of_device_id dt_match[] = {
+ 	  .data = &amlogic_data, },
+ 	{ .compatible = "amlogic,meson-g12a-mali",
+ 	  .data = &amlogic_data, },
++	{ .compatible = "samsung,exynos7420-mali", .data = &default_pm_rt_data },
+ 	{ .compatible = "renesas,r9a08g046-mali", .data = &default_pm_rt_data },
+ 	{ .compatible = "renesas,r9a09g047-mali", .data = &default_pm_rt_data },
+ 	{ .compatible = "arm,mali-t604", .data = &default_data, },
