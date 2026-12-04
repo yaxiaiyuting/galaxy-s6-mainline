@@ -1,0 +1,146 @@
+From 311f66cfd4dd377a0d057415cdfc6d92706587ac Mon Sep 17 00:00:00 2001
+From: Jiang Tianyou <jiangtianyou189@qq.com>
+Date: Fri, 4 Dec 2026 19:01:49 +0000
+Subject: [PATCH 3/4] drm/exynos: identity-map the framebuffer the bootloader
+ left running
+
+The System MMUs are kept disabled until their master reports that it scans
+buffers mapped through the IOMMU domain, and they are only enabled at that
+point (see "iommu/exynos: do not touch a System MMU before its master is
+ready").  The display controller never reports that today, so with that
+change in place nothing would turn translation on for it.
+
+Program the hand-over: before the first commit installs an IOVA-mapped
+framebuffer, DECON is still scanning the buffer the bootloader set up, and
+that buffer is not part of the IOMMU domain.  Map it one to one, then tell
+the IOMMU that the master is ready.  The address comes from the
+simple-framebuffer node under /chosen when the bootloader provides one,
+which also gives the size of the buffer; otherwise the window start
+registers are used, as they still hold the addresses the bootloader
+programmed.
+
+Tested on Samsung Galaxy S6 (Exynos 7420, zeroflte): the display comes up,
+the first commit switches the windows to the DMA framebuffer and no System
+MMU fault is reported.
+
+Signed-off-by: Jiang Tianyou <jiangtianyou189@qq.com>
+---
+ drivers/gpu/drm/exynos/exynos7_drm_decon.c | 81 ++++++++++++++++++++++
+ 1 file changed, 81 insertions(+)
+
+diff --git a/drivers/gpu/drm/exynos/exynos7_drm_decon.c b/drivers/gpu/drm/exynos/exynos7_drm_decon.c
+index 3ab5d35..67e15a9 100644
+--- a/drivers/gpu/drm/exynos/exynos7_drm_decon.c
++++ b/drivers/gpu/drm/exynos/exynos7_drm_decon.c
+@@ -14,6 +14,8 @@
+ #include <linux/of_address.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/sizes.h>
++#include <linux/soc/samsung/exynos-iommu.h>
+ 
+ #include <video/of_display_timing.h>
+ #include <video/of_videomode.h>
+@@ -75,6 +77,8 @@ struct decon_context {
+ 
+ 	const struct decon_data *data;
+ 	struct drm_encoder *encoder;
++
++	bool iommu_ready;
+ };
+ 
+ static const struct of_device_id decon_driver_dt_match[] = {
+@@ -539,6 +543,73 @@ static void decon_init(struct decon_context *ctx)
+ 		writel(VIDCON1_VCLK_HOLD, ctx->regs + VIDCON1(0));
+ }
+ 
++/*
++ * The bootloader leaves DECON scanning a framebuffer that it set up itself and
++ * that is not part of the IOMMU domain this driver is attached to.  Map it one
++ * to one, so that address translation can be switched on before the first
++ * commit installs an IOVA-mapped buffer.
++ */
++static void decon_iommu_bringup(struct decon_context *ctx)
++{
++	struct device_node *chosen, *fb;
++	struct resource res;
++	phys_addr_t start = 0;
++	size_t size = SZ_64M;
++	unsigned int i;
++	int ret;
++
++	if (!IS_ENABLED(CONFIG_EXYNOS_IOMMU))
++		return;
++
++	/*
++	 * The bootloader usually describes the buffer it scans as a
++	 * simple-framebuffer node under /chosen, which also tells us its size.
++	 */
++	chosen = of_find_node_by_path("/chosen");
++	if (chosen) {
++		for_each_child_of_node(chosen, fb) {
++			if (!of_device_is_compatible(fb, "simple-framebuffer"))
++				continue;
++			if (!of_address_to_resource(fb, 0, &res)) {
++				start = res.start;
++				size = resource_size(&res);
++			}
++			of_node_put(fb);
++			break;
++		}
++		of_node_put(chosen);
++	}
++
++	/*
++	 * Without that node, fall back to the window start registers: they
++	 * still hold the addresses the bootloader programmed.  Their size is
++	 * not known here, hence the generous default above.
++	 */
++	if (!start) {
++		unsigned int base = ctx->data->vidw_buf_start_base;
++
++		for (i = 0; i < WINDOWS_NR; i++) {
++			phys_addr_t addr = readl(ctx->regs + VIDW_BUF_START(base, i));
++
++			if (addr && (!start || addr < start))
++				start = addr;
++		}
++		if (!start)
++			return;
++	}
++
++	ret = exynos_iommu_map_identity(ctx->dev, start, size);
++	if (ret == -ENODEV)
++		return;		/* this master is not attached to an IOMMU */
++	if (ret) {
++		dev_err(ctx->dev, "failed to identity-map the boot framebuffer: %d\n",
++			ret);
++		return;
++	}
++
++	exynos_iommu_master_ready(ctx->dev);
++}
++
+ static void decon_atomic_enable(struct exynos_drm_crtc *crtc)
+ {
+ 	struct decon_context *ctx = crtc->ctx;
+@@ -550,6 +621,16 @@ static void decon_atomic_enable(struct exynos_drm_crtc *crtc)
+ 		return;
+ 	}
+ 
++	/*
++	 * DECON is still scanning the buffer the bootloader programmed, so keep
++	 * it mapped until the commit below switches the windows over to
++	 * IOVA-mapped buffers.
++	 */
++	if (!ctx->iommu_ready) {
++		decon_iommu_bringup(ctx);
++		ctx->iommu_ready = true;
++	}
++
+ 	decon_init(ctx);
+ 
+ 	/* if vblank was enabled status, enable it again. */
+-- 
+2.56.1
+

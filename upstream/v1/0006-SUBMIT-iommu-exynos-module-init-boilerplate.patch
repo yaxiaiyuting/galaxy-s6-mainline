@@ -1,0 +1,57 @@
+From d3387884456f30b550f0ff3a29849dd950b34d3b Mon Sep 17 00:00:00 2001
+From: Jiang Tianyou <jiangtianyou189@qq.com>
+Date: Fri, 4 Dec 2026 19:01:49 +0000
+Subject: [PATCH 4/4] iommu/exynos: use module_init()/module_exit() and add
+ MODULE_* tags
+
+The driver has no reason to be a core_initcall.  Its init function only
+creates the level-2 page table cache and registers the platform driver, and
+neither has to happen before any other initcall: platform devices are
+created by of_platform_default_populate_init() at arch_initcall_sync, and
+->probe() already returns -EPROBE_DEFER when a clock or power domain
+provider is missing, so the deferred probe machinery retries it whatever
+the initcall level was.
+
+  - core_initcall() is level 1, device_initcall() is level 6
+    (include/linux/init.h), and module_init() is device_initcall() for
+    built-in builds (include/linux/module.h);
+  - clk_get_optional(), used by ->probe() through devm_clk_get_optional(),
+    only maps -ENOENT to NULL and passes -EPROBE_DEFER through
+    (include/linux/clk.h), so a provider that has not registered yet defers
+    the probe instead of failing it.
+
+Move to module_init()/module_exit() and add the missing MODULE_* tags.
+This is a cleanup with no functional change for built-in builds; it drops
+an initcall level the driver never needed and is what building the driver
+as a module will require, should Kconfig ever allow it.
+
+Signed-off-by: Jiang Tianyou <jiangtianyou189@qq.com>
+---
+ drivers/iommu/exynos-iommu.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/iommu/exynos-iommu.c b/drivers/iommu/exynos-iommu.c
+index fbb6f91..dfda6f7 100644
+--- a/drivers/iommu/exynos-iommu.c
++++ b/drivers/iommu/exynos-iommu.c
+@@ -1684,4 +1684,16 @@ err_zero_lv2:
+ 	kmem_cache_destroy(lv2table_kmem_cache);
+ 	return ret;
+ }
+-core_initcall(exynos_iommu_init);
++
++static void __exit exynos_iommu_exit(void)
++{
++	platform_driver_unregister(&exynos_sysmmu_driver);
++	kmem_cache_free(lv2table_kmem_cache, zero_lv2_table);
++	kmem_cache_destroy(lv2table_kmem_cache);
++}
++
++module_init(exynos_iommu_init);
++module_exit(exynos_iommu_exit);
++
++MODULE_DESCRIPTION("Samsung Exynos IOMMU (System MMU) driver");
++MODULE_LICENSE("GPL");
+-- 
+2.56.1
+

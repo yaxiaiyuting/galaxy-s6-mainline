@@ -1,8 +1,8 @@
-From 00972a72ebca6da1a11e9313056c2698730c88cd Mon Sep 17 00:00:00 2001
+From cc92ebac5c8a86ac77576d9a9ad9026962a9518d Mon Sep 17 00:00:00 2001
 From: Jiang Tianyou <jiangtianyou189@qq.com>
-Date: Fri, 4 Dec 2026 18:52:23 +0000
-Subject: [PATCH 1/2] iommu/exynos: do not touch a System MMU before its master is
- ready
+Date: Fri, 4 Dec 2026 19:01:46 +0000
+Subject: [PATCH 1/4] iommu/exynos: do not touch a System MMU before its master
+ is ready
 
 On Exynos7420 the System MMU register blocks live in the DISP power and
 clock domain and are only accessible once the master (the display
@@ -16,7 +16,7 @@ First, the hardware version cannot come from the version register for such
 controllers.  Add match data for a new "samsung,exynos7420-sysmmu"
 compatible carrying the version and the register layout, and only fall back
 to __sysmmu_get_version() when there is no match data.  The compatible is
-documented in the following patch.
+documented later in this series.
 
 Second, the System MMUs have to stay disabled until the master scans
 buffers that were mapped through this IOMMU domain.  A domain is attached
@@ -28,14 +28,14 @@ well.  Record the state in struct exynos_iommu_owner and add
 exynos_iommu_master_ready(), which the master calls once it is about to
 scan IOVA-mapped buffers.  exynos_iommu_map_identity() is its companion:
 the master uses it to keep the framebuffer inherited from the bootloader
-readable by mapping it one to one.
+readable by mapping it one to one.  The display controller is updated to
+call both helpers later in this series.
 
 Both helpers are Exynos specific, so they are declared in
 include/linux/soc/samsung/exynos-iommu.h, next to the other Exynos SoC
 headers, and not in include/linux/iommu.h, which describes the generic
 IOMMU API.  The header provides stubs when CONFIG_EXYNOS_IOMMU is disabled
-so that masters can be built without the IOMMU driver; the display
-controller patch that calls the helpers is sent separately.
+so that masters can be built without the IOMMU driver.
 
 Third, of_xlate() must not give up when the System MMU has not been created
 yet.  Masters probe before the System MMU platform devices, and the -ENODEV
@@ -52,8 +52,7 @@ A few smaller fixes are needed to make the driver work on this SoC:
    fails after pm_runtime_enable();
  - only save and restore the state of System MMUs that are actually active;
  - refuse to program a System MMU whose clocks did not resolve, as an
-   access to an unclocked block hangs the interconnect instead of faulting;
- - use module_init()/module_exit() and add the missing MODULE_* tags.
+   access to an unclocked block hangs the interconnect instead of faulting.
 
 Tested on Samsung Galaxy S6 (Exynos 7420, zeroflte) with the DECON driver
 scanning out through this IOMMU: the kernel no longer hangs while probing
@@ -63,9 +62,9 @@ translation without faults.
 Signed-off-by: Jiang Tianyou <jiangtianyou189@qq.com>
 ---
  MAINTAINERS                              |   1 +
- drivers/iommu/exynos-iommu.c             | 157 +++++++++++++++++++++--
+ drivers/iommu/exynos-iommu.c             | 143 +++++++++++++++++++++--
  include/linux/soc/samsung/exynos-iommu.h |  32 +++++
- 3 files changed, 181 insertions(+), 9 deletions(-)
+ 3 files changed, 168 insertions(+), 8 deletions(-)
  create mode 100644 include/linux/soc/samsung/exynos-iommu.h
 
 diff --git a/MAINTAINERS b/MAINTAINERS
@@ -81,7 +80,7 @@ index 84cb98e..f0d0330 100644
  F2FS FILE SYSTEM
  M:	Jaegeuk Kim <jaegeuk@kernel.org>
 diff --git a/drivers/iommu/exynos-iommu.c b/drivers/iommu/exynos-iommu.c
-index 7c337ba..dfda6f7 100644
+index 7c337ba..fbb6f91 100644
 --- a/drivers/iommu/exynos-iommu.c
 +++ b/drivers/iommu/exynos-iommu.c
 @@ -21,7 +21,9 @@
@@ -330,24 +329,6 @@ index 7c337ba..dfda6f7 100644
  
  	if (!owner) {
  		owner = kzalloc_obj(*owner);
-@@ -1557,4 +1684,16 @@ err_zero_lv2:
- 	kmem_cache_destroy(lv2table_kmem_cache);
- 	return ret;
- }
--core_initcall(exynos_iommu_init);
-+
-+static void __exit exynos_iommu_exit(void)
-+{
-+	platform_driver_unregister(&exynos_sysmmu_driver);
-+	kmem_cache_free(lv2table_kmem_cache, zero_lv2_table);
-+	kmem_cache_destroy(lv2table_kmem_cache);
-+}
-+
-+module_init(exynos_iommu_init);
-+module_exit(exynos_iommu_exit);
-+
-+MODULE_DESCRIPTION("Samsung Exynos IOMMU (System MMU) driver");
-+MODULE_LICENSE("GPL");
 diff --git a/include/linux/soc/samsung/exynos-iommu.h b/include/linux/soc/samsung/exynos-iommu.h
 new file mode 100644
 index 0000000..2d44e0c
