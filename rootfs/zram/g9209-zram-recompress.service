@@ -1,0 +1,10 @@
+[Unit]
+Description=G9209: recompress cold zram pages with lz4hc (secondary comp)
+After=zram-setup.service
+ConditionPathExists=/sys/block/zram0/recompress
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/bin/sh -c "echo 86400 > /sys/block/zram0/idle; echo \"type=huge_idle priority=1 max_pages=8192\" > /sys/block/zram0/recompress"

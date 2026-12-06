@@ -90,9 +90,9 @@ fi
 if [ -n "$BUS15" ]; then
     log "触摸屏硬件复位（LDO15 断电/上电）..."
     i2cset -y -f "$BUS15" 0x66 0x42 0x3c || true   # LDO15 关
-    sleep 0.3
+    sleep 2
     i2cset -y -f "$BUS15" 0x66 0x42 0xee || true   # LDO15 开
-    sleep 0.3
+    sleep 2
     log "  LDO15 回读 = $(i2cget -y -f "$BUS15" 0x66 0x42 2>/dev/null)"
 fi
 

@@ -9,7 +9,7 @@ cd "$(dirname "$0")" || exit 1
 SMTP=(--smtp-server smtp.qq.com --smtp-server-port 465 --smtp-encryption ssl
       --smtp-user jiangtianyou189@qq.com
       --from="Jiang Tianyou <jiangtianyou189@qq.com>"
-      --thread --suppress-cc=all --annotate)
+      --thread --suppress-cc=all --no-annotate --confirm=never)
 
 THREAD_A=(0001-SUBMIT-*.patch 0002-SUBMIT-*.patch)
 THREAD_B=(0003-SUBMIT-*.patch 0004-SUBMIT-*.patch 0005-SUBMIT-*.patch 0006-SUBMIT-*.patch)

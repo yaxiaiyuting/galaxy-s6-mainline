@@ -19,3 +19,19 @@ System.map
 # 临时
 *.tmp
 *.log
+
+# 插桩内核树与 out-of-tree 构建目录（各 1.4–1.8GB，用 src/ 下的脚本重建）
+src/g9209-inst/
+src/g9209-inst-build/
+
+# 启动镜像（单个 29MB，可用 tools/g9209-mkboot.py 从 base+Image+DTB 重建）
+boot-images/*.img
+
+# 编译产物镜像（patch / config / verify 脚本 / 日志保留）
+artifacts/**/Image*
+!artifacts/**/*.log
+
+# 迁移工作区只收审计文档与补丁，其余（work/ 148M、handoff zip 67M、GPU 镜像 40M 等）不进仓库
+!src/linux-7.4-rc5-migration/
+src/linux-7.4-rc5-migration/*
+!src/linux-7.4-rc5-migration/audit/

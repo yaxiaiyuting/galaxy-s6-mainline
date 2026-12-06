@@ -1,0 +1,17 @@
+#!/bin/sh
+# 切成无头服务器模式：关背光、关触摸（供电也断）
+set -u
+echo 4-0049 > /sys/bus/i2c/drivers/stmfts/unbind 2>/dev/null || true
+i2cset -y -f 2 0x66 0x42 0x3c 2>/dev/null || true   # tsp_io  off
+i2cset -y -f 1 0x59 0x2e 0x3c 2>/dev/null || true   # tsp_avdd off
+for b in /sys/class/backlight/*/brightness; do [ -e "$b" ] && echo 0 > "$b"; done
+[ -e /sys/class/graphics/fb0/blank ] && echo 1 > /sys/class/graphics/fb0/blank
+[ -e /sys/class/graphics/fbcon/cursor_blink ] && echo 0 > /sys/class/graphics/fbcon/cursor_blink
+systemctl enable arris-screen-off.service >/dev/null 2>&1 || true
+systemctl disable g9209-touch-power.service g9209-touch-repower.service >/dev/null 2>&1 || true
+systemctl stop gdm3.service >/dev/null 2>&1 || true
+systemctl disable gdm3.service >/dev/null 2>&1 || true
+# gdm3 是 static 单元、还会被 powerkey/cpu-idle 拉起，只能 mask
+systemctl mask gdm3.service display-manager.service >/dev/null 2>&1 || true
+logger -t g9209 "headless ON (backlight off, touch powered down)"
+echo "headless ON"

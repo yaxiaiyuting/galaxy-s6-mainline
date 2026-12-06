@@ -1,0 +1,55 @@
+--- a/drivers/pmdomain/samsung/exynos-pm-domains.c
++++ b/drivers/pmdomain/samsung/exynos-pm-domains.c
+@@ -301,24 +301,40 @@
+ 
+ 	on = readl_relaxed(pd->base + 0x4) & pd->local_pwr_cfg;
+ 
+-	pm_genpd_init(&pd->pd, NULL, !on);
+-
+ 	/*
+-	 * Must be set after pm_genpd_init(): the latter refuses an always-on
+-	 * domain that starts out powered off (-EINVAL).  If the domain is
+-	 * already on (the expected case on this board, the bootloader leaves
+-	 * G3D powered) genpd will never call exynos_pd_power_on() again and
+-	 * therefore never power it off either.  If it happens to start off,
+-	 * genpd powers it on once at the first runtime resume and keeps it on
+-	 * from then on.
++	 * The flag has to be set *before* pm_genpd_init() so that it takes part
++	 * in the "always-on domains must be powered on" consistency check
++	 * (drivers/pmdomain/core.c:2559-2565) instead of being patched in behind
++	 * its back.
++	 *
++	 * This matters more on 7.4 than it did on 6.6: 7.4 added
++	 * genpd_provider_sync_state() (drivers/pmdomain/core.c:3830-3850), which
++	 * for domains registered through of_genpd_add_provider_simple() clears
++	 * genpd->stay_on and then calls genpd_power_off() from late_initcall /
++	 * late_initcall_sync.  On 6.6 a boot-time "on" domain was protected by
++	 * stay_on alone; on 7.4 GENPD_FLAG_ALWAYS_ON is the only thing left
++	 * between this domain and an unconditional power-off.
+ 	 */
+ 	if (pm_domain_cfg->always_on) {
+-		if (!on)
+-			dev_warn(dev, "%s: always-on domain starts powered off\n",
+-				 pd->pd.name);
++		if (!on) {
++			/*
++			 * A status=OFF always-on domain is worse than no domain
++			 * at all: genpd would run the (incomplete, see the G3D
++			 * comment above) power_on callback on the first runtime
++			 * resume and hand a still-dead block to its driver.
++			 */
++			dev_err(dev,
++				"%s: always-on domain is powered off, not registering\n",
++				pd->pd.name);
++			return -ENODEV;
++		}
+ 		pd->pd.flags |= GENPD_FLAG_ALWAYS_ON;
+ 	}
+ 
++	ret = pm_genpd_init(&pd->pd, NULL, !on);
++	if (ret)
++		return ret;
++
+ 	ret = of_genpd_add_provider_simple(np, &pd->pd);
+ 
+ 	if (ret == 0 && of_parse_phandle_with_args(np, "power-domains",

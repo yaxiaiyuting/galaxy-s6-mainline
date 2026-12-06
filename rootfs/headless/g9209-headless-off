@@ -1,0 +1,17 @@
+#!/bin/sh
+# 恢复图形/触摸：开供电、重新绑定、点亮背光
+set -u
+systemctl disable arris-screen-off.service >/dev/null 2>&1 || true
+systemctl enable g9209-touch-power.service g9209-touch-repower.service >/dev/null 2>&1 || true
+i2cset -y -f 2 0x66 0x42 0xee 2>/dev/null || true   # tsp_io  on 1.85V
+i2cset -y -f 1 0x59 0x2e 0xec 2>/dev/null || true   # tsp_avdd on 3.3V
+sleep 1
+echo 4-0049 > /sys/bus/i2c/drivers/stmfts/bind 2>/dev/null || true
+[ -e /sys/class/graphics/fb0/blank ] && echo 0 > /sys/class/graphics/fb0/blank
+echo 200 > /sys/class/backlight/s6e3hf2/brightness
+loginctl unlock-sessions 2>/dev/null || true
+systemctl unmask gdm3.service display-manager.service >/dev/null 2>&1 || true
+systemctl enable gdm3.service >/dev/null 2>&1 || true
+systemctl start gdm3.service >/dev/null 2>&1 || true
+logger -t g9209 "headless OFF (backlight on, touch restored)"
+echo "headless OFF"

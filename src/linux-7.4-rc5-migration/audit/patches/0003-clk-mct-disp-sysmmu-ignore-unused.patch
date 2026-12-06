@@ -1,0 +1,32 @@
+--- a/drivers/clk/samsung/clk-exynos7.c
++++ b/drivers/clk/samsung/clk-exynos7.c
+@@ -906,7 +906,7 @@
+ 
+ static const struct samsung_gate_clock peris_gate_clks[] __initconst = {
+ 	GATE(PCLK_MCT, "pclk_mct", "mout_aclk_peris_66_user",
+-		ENABLE_PCLK_PERIS, 5, 0, 0),
++		ENABLE_PCLK_PERIS, 5, CLK_IGNORE_UNUSED, 0),
+ 	GATE(PCLK_WDT, "pclk_wdt", "mout_aclk_peris_66_user",
+ 		ENABLE_PCLK_PERIS, 6, 0, 0),
+ 	GATE(PCLK_TMU, "pclk_tmu_apbif", "mout_aclk_peris_66_user",
+@@ -1581,16 +1581,16 @@
+ 
+ 	GATE(CLK_ACLK_DISP_RO_SYSMMU, "aclk_smmu_disp_ro",
+ 		"top_aclk_disp_400", ENABLE_ACLK_DISP_RO_SMMU, 0,
+-		0, 0),
++		CLK_IGNORE_UNUSED, 0),
+ 	GATE(CLK_ACLK_DISP_RW_SYSMMU, "aclk_smmu_disp_rw",
+ 		"top_aclk_disp_400", ENABLE_ACLK_DISP_RW_SMMU, 0,
+-		0, 0),
++		CLK_IGNORE_UNUSED, 0),
+ 	GATE(CLK_PCLK_DISP_RO_SYSMMU, "pclk_smmu_disp_ro",
+ 		"dout_pclk_disp", ENABLE_PCLK_DISP_RO_SMMU, 0,
+-		0, 0),
++		CLK_IGNORE_UNUSED, 0),
+ 	GATE(CLK_PCLK_DISP_RW_SYSMMU, "pclk_smmu_disp_rw",
+ 		"dout_pclk_disp", ENABLE_PCLK_DISP_RW_SMMU, 0,
+-		0, 0),
++		CLK_IGNORE_UNUSED, 0),
+ 
+ 	GATE(CLK_SCLK_DECON0_ECLK, "decon0_eclk",
+ 		"dout_sub_sclk_decon_int_eclk", ENABLE_SCLK_DISP1, 28,

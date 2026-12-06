@@ -1,0 +1,14 @@
+--- a/drivers/gpu/drm/panfrost/panfrost_gem.c	2026-12-05 16:00:32.823885615 +0000
++++ b/drivers/gpu/drm/panfrost/panfrost_gem.c	2026-12-05 16:00:32.835028835 +0000
+@@ -16,9 +16,9 @@
+ #include "panfrost_mmu.h"
+ 
+ #ifdef CONFIG_TRANSPARENT_HUGEPAGE
+-static bool panfrost_transparent_hugepage = true;
++static bool panfrost_transparent_hugepage = false;
+ module_param_named(transparent_hugepage, panfrost_transparent_hugepage, bool, 0400);
+-MODULE_PARM_DESC(transparent_hugepage, "Use a dedicated tmpfs mount point with Transparent Hugepage enabled (true = default)");
++MODULE_PARM_DESC(transparent_hugepage, "Use a dedicated tmpfs mount point with Transparent Hugepage enabled (false = default)");
+ #else
+ #define panfrost_transparent_hugepage false
+ #endif

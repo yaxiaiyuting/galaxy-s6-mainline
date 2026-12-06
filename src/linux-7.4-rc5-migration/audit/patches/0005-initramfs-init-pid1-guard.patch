@@ -1,0 +1,42 @@
+--- a/bringup/pmsg-init.c
++++ b/bringup/pmsg-init.c
+@@ -86,6 +86,7 @@
+ 	int fd, pipefd[2], status = 0, timed_out = 0, automatic = 0;
+ 	int tty;
+ 	int saved;
++	int i;
+ 	char command[1024] = {0}, line[512], buffer[512];
+ 	ssize_t n;
+ 	size_t output = 0;
+@@ -98,7 +99,30 @@
+ 		puts("pmsg-init self-test PASS (no mounts or device access)");
+ 		return 0;
+ 	}
+-	if (argc != 1 || getpid() != 1) return 2;
++	/*
++	 * DSH 2026-12-05: PID 1 must never exit -- doing so panics the kernel
++	 * (kernel/exit.c:934, "Attempted to kill init!").  Both halves of the
++	 * old guard are unsafe on Linux 7.4:
++	 *
++	 *  1) argc is not guaranteed to be 1.  The kernel appends every command
++	 *     line token it does not recognise and that carries no '=' to the
++	 *     init argv array (init/main.c:636-643, unknown_bootoption()), so a
++	 *     single stray bare token from the loader yields argc > 1.  That is
++	 *     documented, intentional behaviour, not an error.
++	 *  2) Refusing to run therefore turns a cosmetic command line mistake
++	 *     into "Attempted to kill init! exitcode=0x00000200".
++	 *
++	 * Treat extra argv as informational and keep going.  Only a genuine
++	 * "not PID 1" (a human running this binary by hand) stays fatal.
++	 */
++	if (getpid() != 1) {
++		dprintf(2, "G9209 /init: not PID 1 (pid=%d), refusing\n",
++			(int)getpid());
++		return 2;
++	}
++	for (i = 1; i < argc; i++)
++		dprintf(2, "G9209 /init: extra argv[%d]=%s (ignored)\n",
++			i, argv[i] ? argv[i] : "(null)");
+ 	virtual_mount("/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC);
+ 	virtual_mount("/sys", "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC);
+ 	virtual_mount("/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC);

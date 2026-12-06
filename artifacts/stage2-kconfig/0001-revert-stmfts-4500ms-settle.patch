@@ -1,0 +1,37 @@
+--- a/drivers/input/touchscreen/stmfts.c	2026-12-05 16:00:21.464476145 +0000
++++ b/drivers/input/touchscreen/stmfts.c	2026-12-05 16:00:28.338781293 +0000
+@@ -66,9 +66,6 @@
+ #define STMFTS_MASK_KEY_BACK			0x02
+ 
+ #define STMFTS_EVENT_SIZE	8
+-
+-/* G9209: FTSS3185 上电后到稳定工作态所需时间（见 stmfts_power_on 注释） */
+-#define STMFTS_POWER_ON_SETTLE_MS	4500
+ #define STMFTS_STACK_DEPTH	32
+ #define STMFTS_DATA_MAX_SIZE	(STMFTS_EVENT_SIZE * STMFTS_STACK_DEPTH)
+ #define STMFTS_MAX_FINGERS	10
+@@ -608,24 +605,6 @@
+ 	if (sdata->reset_gpio)
+ 		stmfts_reset(sdata);
+ 
+-	/*
+-	 * G9209 (SM-G9209 / zeroflte) 实测 2026-12-05：
+-	 *
+-	 * STM FTSS3185 在板级供电稳定后大约需要 4~5 秒才进入稳定工作态。
+-	 * 本板的 tsp_io / tsp_avdd 目前还是 regulator-fixed + always-on 的占位轨
+-	 * （真正的 PMIC LDO 尚未接上），所以驱动 power_off/power_on 在电气上
+-	 * 不会真的断电，芯片也就没有任何软件可用的复位手段。
+-	 *
+-	 * 后果：probe 在 1.4 s 就“成功”，芯片随后（约 4.7 s，恰好在
+-	 * exynos-drm 接管 DECON/面板之后）开始 NAK 所有事件读取
+-	 * （stmfts_read_events -> -ENXIO），从此再也收不到触摸事件。
+-	 * 6.6 内核上同样的驱动是 1.05 s probe 失败、5.13 s 重试成功，
+-	 * 正好落在稳定窗口之后，所以一直是好的。
+-	 *
+-	 * 这里显式等到稳定窗口之后再初始化，对齐 6.6 的行为。
+-	 */
+-	msleep(STMFTS_POWER_ON_SETTLE_MS);
+-
+ 	err = stmfts_read_system_info(sdata);
+ 	if (err)
+ 		goto err_disable_regulators;

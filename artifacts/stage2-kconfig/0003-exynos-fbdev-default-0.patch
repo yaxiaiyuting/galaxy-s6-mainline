@@ -1,0 +1,18 @@
+--- a/drivers/gpu/drm/exynos/exynos_drm_drv.c	2026-12-05 16:00:32.824666601 +0000
++++ b/drivers/gpu/drm/exynos/exynos_drm_drv.c	2026-12-05 16:00:35.893901919 +0000
+@@ -46,10 +46,14 @@
+  *   fbdev=0    : skip drm_client_setup() so the first atomic modeset
+  *                (and thus decon_atomic_enable) only happens when a userspace
+  *                client explicitly does one.
++ *
++ * fbdev now defaults to 0: it avoids a full-screen fbdev buffer
++ * (1440x2560x4 ~= 14.7MB) plus one extra modeset at bind time.  Pass
++ * exynosdrm.fbdev=1 to restore the old behaviour.
+  */
+ bool dsh_disp_aperture = true;
+ module_param_named(aperture, dsh_disp_aperture, bool, 0644);
+-bool dsh_disp_fbdev = true;
++bool dsh_disp_fbdev = false;
+ module_param_named(fbdev, dsh_disp_fbdev, bool, 0644);
+ 
+ #define DSH_DISP_TAG "DSH-DISP"
